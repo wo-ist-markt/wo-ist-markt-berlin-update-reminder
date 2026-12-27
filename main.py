@@ -9,9 +9,25 @@ BERLIN_DE_WEBSITE_URL = "https://daten.berlin.de/datensaetze/simple_search_wwwbe
 WO_IST_MARKT_DE_WEBSITE_URL = "https://wo-ist-markt.de/cities/berlin.json"
 
 
-def check_url_status(url: str) -> bool:
-    response = requests.get(url)
-    return response.status_code == 200
+def check_url(url: str, alias: str, *, read_json=False):
+    if not url:
+        print(f"⚠️ {alias}: missing URL.")
+        return None
+    try:
+        response = requests.get(url, allow_redirects=False, timeout=30)
+        if response.status_code != 200:
+            location = response.headers.get("Location")
+            destination = f" -> {location}" if location else ""
+            print(f"⚠️ {alias}: HTTP {response.status_code} at {url}{destination}")
+            return None
+        result = response.json() if read_json else True
+        if read_json and not isinstance(result, dict):
+            raise ValueError("Expected a JSON object")
+    except (requests.RequestException, ValueError) as error:
+        print(f"⚠️ {alias}: {error}")
+        return None
+    print(f"👍 {alias} returns HTTP 200.")
+    return result
 
 
 def get_geojson_url(data: dict) -> str:
@@ -19,11 +35,6 @@ def get_geojson_url(data: dict) -> str:
         if resource['format'] == "GeoJSON":
             return resource['url']
     return ""
-
-
-def load_data(url: str) -> dict:
-    response = requests.get(url)
-    return response.json()
 
 
 def get_berlin_de_updated_at(data: dict) -> date:
@@ -45,34 +56,37 @@ def parse_date(date_str: str, format_str: str) -> date:
     return datetime.strptime(date_str, format_str).date()
 
 
-def print_url_http_status(url: str, alias: str):
-    if check_url_status(url):
-        print(f"👍 {alias} returns HTTP 200.")
-    else:
-        print(f"⚠️ {alias} does not return HTTP 200.")
+def main() -> int:
+    website = check_url(BERLIN_DE_WEBSITE_URL, "daten.berlin.de")
+    source = check_url(BERLIN_DE_API_URL, "datenregister.berlin.de", read_json=True)
+    target = check_url(WO_IST_MARKT_DE_WEBSITE_URL, "wo-ist-markt.de", read_json=True)
 
+    if source is None:
+        return 1
+    try:
+        geojson_url = get_geojson_url(source)
+    except (KeyError, TypeError):
+        geojson_url = ""
+    geojson = check_url(geojson_url, "GeoJSON URL")
+    if target is None:
+        return 1
 
-# Data source
-berlin_de_data = load_data(BERLIN_DE_API_URL)
-berlin_de_geojson_url = get_geojson_url(berlin_de_data)
-berlin_de_updated_at = get_berlin_de_updated_at(berlin_de_data)
+    try:
+        source_date = get_berlin_de_updated_at(source)
+        target_date = get_wo_ist_markt_de_updated_at(target)
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        print(f"⚠️ Cannot compare update dates: {error}")
+        return 1
 
-# Target website
-wo_ist_markt_de_data = load_data(WO_IST_MARKT_DE_WEBSITE_URL)
-wo_ist_markt_de_updated_at = get_wo_ist_markt_de_updated_at(wo_ist_markt_de_data)
+    if source_date != target_date:
+        print("⚠️ Error: The dates do not match.")
+        print(f"{source_date} (berlin.de)")
+        print(f"{target_date} (wo-ist-markt.de)")
+        return 1
 
-# HTTP status check
-print_url_http_status(BERLIN_DE_API_URL, "datenregister.berlin.de")
-print_url_http_status(BERLIN_DE_WEBSITE_URL, "daten.berlin.de")
-print_url_http_status(WO_IST_MARKT_DE_WEBSITE_URL, "wo-ist-markt.de")
-print_url_http_status(berlin_de_geojson_url, "GeoJSON URL")
-
-print("")
-
-if berlin_de_updated_at == wo_ist_markt_de_updated_at:
     print("✅ The dates do match.")
-else:
-    print(f"⚠️ Error: The dates do not match.", )
-    print(f"{berlin_de_updated_at} (berlin.de)", )
-    print(f"{wo_ist_markt_de_updated_at} (wo-ist-markt.de)", )
-    sys.exit(1)
+    return 0 if website and geojson else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
